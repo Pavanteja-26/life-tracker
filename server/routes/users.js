@@ -46,3 +46,4 @@ router.patch('/password', protect, async (req, res) => {
 });
 
 module.exports = router;
+
