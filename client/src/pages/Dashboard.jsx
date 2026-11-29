@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
-import { CheckSquare, Utensils, Moon, ListTodo, Plus, Trash2, Check } from 'lucide-react';
-import { taskService, foodService, sleepService } from '../services/api';
+import { CheckSquare, Utensils, Moon, ListTodo, Plus, Trash2, Check, Flame } from 'lucide-react';
+import { taskService, foodService, sleepService, habitService } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 function StatCard({ icon: Icon, iconClass, title, value, sub }) {
   return (
@@ -21,9 +22,11 @@ function formatDuration(mins) {
 }
 
 export default function Dashboard() {
+  const { user } = useAuth();
   const [tasks, setTasks] = useState([]);
   const [food, setFood] = useState([]);
   const [sleep, setSleep] = useState(null);
+  const [habits, setHabits] = useState([]);
   const [loading, setLoading] = useState(true);
   const [newTask, setNewTask] = useState('');
   const [adding, setAdding] = useState(false);
@@ -32,12 +35,13 @@ export default function Dashboard() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [t, f, s] = await Promise.all([
+      const [t, f, s, h] = await Promise.all([
         taskService.getAll(),
         foodService.getAll(),
         sleepService.getLatest(),
+        habitService.getAll(),
       ]);
-      setTasks(t); setFood(f); setSleep(s);
+      setTasks(t); setFood(f); setSleep(s); setHabits(h);
     } catch {
       setError('Could not load data. Is the server running?');
     } finally {
@@ -73,21 +77,48 @@ export default function Dashboard() {
     } catch { setError('Failed to delete task'); }
   };
 
+  const toggleHabit = async (habit) => {
+    try {
+      const res = await habitService.complete(habit._id);
+      setHabits(prev => prev.map(h => h._id === habit._id ? { ...h, completedToday: res.completed } : h));
+    } catch { setError('Failed to update habit'); }
+  };
+
   const completed = tasks.filter(t => t.completed).length;
   const totalCal = food.reduce((sum, f) => sum + (f.calories || 0), 0);
   const progress = tasks.length ? Math.round((completed / tasks.length) * 100) : 0;
+  const habitsCompleted = habits.filter(h => h.completedToday).length;
+  const calorieGoal = user?.preferences?.calorieGoal || 2000;
+  const sleepGoalMins = user?.preferences?.sleepGoal || 480;
+
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const motivations = [
+    'Make today count! 💪', 'Small steps lead to big changes! 🌟',
+    'You\'re doing great, keep it up! 🚀', 'Every habit is a vote for who you want to be! ✨',
+  ];
+  const motivation = motivations[new Date().getDay() % motivations.length];
 
   if (loading) return <div className="loading"><div className="spinner" /></div>;
 
   return (
     <div className="page">
+      {/* Welcome */}
+      <div className="welcome-banner">
+        <div>
+          <h2>{greeting}, {user?.name?.split(' ')[0] || 'there'}! 👋</h2>
+          <p>{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })} · {motivation}</p>
+        </div>
+      </div>
+
       {error && <div className="alert alert-error">{error}</div>}
 
       <div className="stats-grid">
-        <StatCard icon={ListTodo} iconClass="icon-blue" title="Total Tasks" value={tasks.length} sub="Today" />
+        <StatCard icon={ListTodo} iconClass="icon-blue" title="Total Tasks" value={tasks.length} sub={`${completed} completed today`} />
         <StatCard icon={CheckSquare} iconClass="icon-green" title="Completed" value={completed} sub={`${progress}% done`} />
-        <StatCard icon={Utensils} iconClass="icon-orange" title="Calories" value={totalCal > 0 ? totalCal : '—'} sub={`${food.length} entries`} />
-        <StatCard icon={Moon} iconClass="icon-purple" title="Sleep" value={sleep ? formatDuration(sleep.durationMinutes) : '—'} sub="Last recorded" />
+        <StatCard icon={Utensils} iconClass="icon-orange" title="Calories" value={totalCal > 0 ? totalCal : '—'} sub={`Goal: ${calorieGoal} cal`} />
+        <StatCard icon={Moon} iconClass="icon-purple" title="Sleep" value={sleep ? formatDuration(sleep.durationMinutes) : '—'} sub={`Goal: ${formatDuration(sleepGoalMins)}`} />
+        <StatCard icon={Flame} iconClass="icon-cyan" title="Habits" value={`${habitsCompleted}/${habits.length}`} sub="completed today" />
       </div>
 
       <div className="dashboard-grid">
@@ -128,7 +159,7 @@ export default function Dashboard() {
               <p>No tasks yet. Add your first task above!</p>
             </div>
           ) : (
-            tasks.map(task => (
+            tasks.slice(0, 8).map(task => (
               <div key={task._id} className="task-item">
                 <div
                   className={`task-checkbox ${task.completed ? 'checked' : ''}`}
@@ -146,9 +177,9 @@ export default function Dashboard() {
 
         {/* Right column */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* Food summary */}
+          {/* Calories */}
           <div className="card">
-            <div className="card-title">Food Summary</div>
+            <div className="card-title">Nutrition Today</div>
             {food.length === 0 ? (
               <div className="empty-state" style={{ padding: '16px 0' }}>
                 <Utensils size={32} />
@@ -156,27 +187,23 @@ export default function Dashboard() {
               </div>
             ) : (
               <>
-                {food.slice(0, 4).map(entry => (
-                  <div key={entry._id} className="food-item">
-                    <span className={`meal-badge meal-${entry.mealType?.toLowerCase()}`}>{entry.mealType}</span>
-                    <span className="food-name">{entry.name}</span>
-                    {entry.calories && <span className="food-cal">{entry.calories} cal</span>}
-                  </div>
-                ))}
-                {food.length > 4 && <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>+{food.length - 4} more entries</p>}
-                {totalCal > 0 && (
-                  <div style={{ marginTop: 12, padding: '10px 14px', background: 'var(--bg)', borderRadius: 8, display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: 13, fontWeight: 600 }}>Total Calories</span>
-                    <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--primary)' }}>{totalCal} cal</span>
-                  </div>
-                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
+                  <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>Consumed</span>
+                  <span style={{ fontWeight: 700, color: 'var(--primary)' }}>{totalCal} / {calorieGoal} cal</span>
+                </div>
+                <div className="progress-bar-wrap">
+                  <div className="progress-bar" style={{ width: `${Math.min((totalCal / calorieGoal) * 100, 100)}%`, background: totalCal > calorieGoal ? '#ef4444' : undefined }} />
+                </div>
+                <div style={{ marginTop: 10, fontSize: 13, color: 'var(--text-muted)' }}>
+                  {totalCal > calorieGoal ? `${totalCal - calorieGoal} cal over goal` : `${calorieGoal - totalCal} cal remaining`}
+                </div>
               </>
             )}
           </div>
 
-          {/* Sleep summary */}
+          {/* Sleep */}
           <div className="card">
-            <div className="card-title">Sleep Summary</div>
+            <div className="card-title">Last Sleep</div>
             {!sleep ? (
               <div className="empty-state" style={{ padding: '16px 0' }}>
                 <Moon size={32} />
@@ -185,18 +212,45 @@ export default function Dashboard() {
             ) : (
               <div className="sleep-display" style={{ padding: '10px 0' }}>
                 <div className="sleep-hours">{formatDuration(sleep.durationMinutes)}</div>
-                <div className="sleep-label">Last recorded sleep</div>
-                <div className="sleep-times">
+                <div className="sleep-label">
+                  {sleep.durationMinutes >= sleepGoalMins ? '😊 Goal achieved!' : `😴 ${formatDuration(sleepGoalMins - sleep.durationMinutes)} below goal`}
+                </div>
+                <div className="sleep-times" style={{ marginTop: 12 }}>
                   <div className="sleep-time-item">
-                    <div className="time-label">Bedtime</div>
+                    <div className="time-label">🌙 Bedtime</div>
                     <div className="time-value">{new Date(sleep.sleepStart).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
                   </div>
                   <div className="sleep-time-item">
-                    <div className="time-label">Wake Up</div>
+                    <div className="time-label">☀️ Wake Up</div>
                     <div className="time-value">{new Date(sleep.wakeUp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
                   </div>
                 </div>
               </div>
+            )}
+          </div>
+
+          {/* Habits */}
+          <div className="card">
+            <div className="card-title">Today's Habits</div>
+            {habits.length === 0 ? (
+              <div className="empty-state" style={{ padding: '16px 0' }}>
+                <Flame size={32} />
+                <p>No habits set up yet</p>
+              </div>
+            ) : (
+              habits.slice(0, 5).map(habit => (
+                <div key={habit._id} className="task-item">
+                  <div
+                    className={`task-checkbox ${habit.completedToday ? 'checked' : ''}`}
+                    onClick={() => toggleHabit(habit)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    {habit.completedToday && <Check size={12} />}
+                  </div>
+                  <span className={`task-title ${habit.completedToday ? 'done' : ''}`}>{habit.name}</span>
+                  <span className="task-category" style={{ background: habit.color + '20', color: habit.color }}>{habit.category}</span>
+                </div>
+              ))
             )}
           </div>
         </div>
